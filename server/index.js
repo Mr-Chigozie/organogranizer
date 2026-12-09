@@ -1,12 +1,25 @@
 import 'dotenv/config'
 import cors from 'cors'
 import express from 'express'
+import helmet from 'helmet'
 import mysql from 'mysql2/promise'
 import { randomUUID } from 'node:crypto'
+import { createAuth } from './auth.js'
 
 const app = express()
 const port = Number(process.env.PORT || 4000)
 const tenantId = process.env.TENANT_ID || '11111111-1111-4111-8111-111111111111'
+const production = process.env.NODE_ENV === 'production'
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || (production ? '' : 'http://localhost:5173'))
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean)
+const dbHost = process.env.DB_HOST || process.env.MYSQLHOST || (production ? '' : 'localhost')
+const dbPassword = process.env.DB_PASSWORD || process.env.MYSQLPASSWORD || ''
+if (!dbHost || (production && !dbPassword)) {
+  throw new Error('Configure DB_HOST/MYSQLHOST and DB_PASSWORD/MYSQLPASSWORD before starting the API.')
+}
+
 const colorsByUnit = {
   'Executive Office': 'violet',
   Operations: 'blue',
@@ -15,30 +28,56 @@ const colorsByUnit = {
   Procurement: 'empty',
 }
 
-app.use(cors())
+function validDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value
+}
+
+app.set('trust proxy', 1)
+app.use(helmet())
+app.use(cors({
+  origin(origin, callback) {
+    callback(null, !origin || allowedOrigins.includes(origin))
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
+}))
 app.use(express.json({ limit: '100kb' }))
 
 const db = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'organogram_engine',
+  host: dbHost,
+  port: Number(process.env.DB_PORT || process.env.MYSQLPORT || 3306),
+  user: process.env.DB_USER || process.env.MYSQLUSER || 'root',
+  password: dbPassword,
+  database: process.env.DB_NAME || process.env.MYSQLDATABASE || 'organogram_engine',
   waitForConnections: true,
   connectionLimit: 10,
 })
 
+const auth = createAuth({
+  db,
+  tenantId,
+  allowedOrigins,
+  bootstrapToken: process.env.BOOTSTRAP_TOKEN,
+  appBaseUrl: process.env.APP_BASE_URL,
+  production,
+})
+
+app.use('/api/auth', auth.router)
+
 app.get('/api/health', async (_req, res) => {
   try {
     await db.query('SELECT 1')
-    res.json({ status: 'ok', database: 'connected' })
+    res.json({ status: 'ok' })
   } catch (error) {
     console.error('Database health check failed:', error.message)
-    res.status(503).json({ status: 'error', database: 'unavailable' })
+    res.status(503).json({ status: 'error' })
   }
 })
 
-app.get('/api/org-chart', async (_req, res, next) => {
+app.get('/api/org-chart', auth.requireAuth, async (req, res, next) => {
   try {
     const [rows] = await db.execute(
       `SELECT p.id, p.title, u.name AS unit,
@@ -47,13 +86,13 @@ app.get('/api/org-chart', async (_req, res, next) => {
        FROM positions p
        JOIN org_units u ON u.id = p.org_unit_id AND u.tenant_id = p.tenant_id
        LEFT JOIN reporting_relationships r
-         ON r.position_id = p.id AND r.type = 'primary' AND r.effective_to IS NULL
+         ON r.position_id = p.id AND r.tenant_id = p.tenant_id AND r.type = 'primary' AND r.effective_to IS NULL
        LEFT JOIN position_assignments a
-         ON a.position_id = p.id AND a.assignment_type = 'primary' AND a.effective_to IS NULL
-       LEFT JOIN employees e ON e.id = a.employee_id AND e.status = 'active'
+         ON a.position_id = p.id AND a.tenant_id = p.tenant_id AND a.assignment_type = 'primary' AND a.effective_to IS NULL
+       LEFT JOIN employees e ON e.id = a.employee_id AND e.tenant_id = p.tenant_id AND e.status = 'active'
        WHERE p.tenant_id = ? AND p.status = 'active'
        ORDER BY p.created_at, p.title`,
-      [tenantId],
+      [req.auth.tenantId],
     )
     const nodes = new Map(rows.map((row) => [row.id, {
       id: row.id,
@@ -79,17 +118,17 @@ app.get('/api/org-chart', async (_req, res, next) => {
   }
 })
 
-app.get('/api/dashboard', async (_req, res, next) => {
+app.get('/api/dashboard', auth.requireAuth, async (req, res, next) => {
   try {
     const [[counts]] = await db.execute(
       `SELECT
-         (SELECT COUNT(DISTINCT a.employee_id) FROM position_assignments a JOIN positions p ON p.id = a.position_id
+         (SELECT COUNT(DISTINCT a.employee_id) FROM position_assignments a JOIN positions p ON p.id = a.position_id AND p.tenant_id = a.tenant_id
           WHERE a.tenant_id = ? AND a.effective_to IS NULL AND p.status = 'active') AS headcount,
          (SELECT COUNT(*) FROM org_units WHERE tenant_id = ? AND status = 'active') AS activeUnits,
          (SELECT COUNT(*) FROM positions p WHERE p.tenant_id = ? AND p.status = 'active'
-          AND NOT EXISTS (SELECT 1 FROM position_assignments a WHERE a.position_id = p.id AND a.effective_to IS NULL)) AS vacancies,
+          AND NOT EXISTS (SELECT 1 FROM position_assignments a WHERE a.position_id = p.id AND a.tenant_id = p.tenant_id AND a.effective_to IS NULL)) AS vacancies,
          (SELECT COUNT(*) FROM change_requests WHERE tenant_id = ? AND status IN ('draft', 'submitted')) AS pendingRequests`,
-      [tenantId, tenantId, tenantId, tenantId],
+      [req.auth.tenantId, req.auth.tenantId, req.auth.tenantId, req.auth.tenantId],
     )
     res.json(counts)
   } catch (error) {
@@ -97,64 +136,99 @@ app.get('/api/dashboard', async (_req, res, next) => {
   }
 })
 
-app.post('/api/positions', async (req, res, next) => {
-  const title = req.body.title?.trim()
-  const unit = req.body.unit?.trim()
-  const managerTitle = req.body.managerTitle?.trim() || 'Chief Operating Officer'
+app.get('/api/change-requests', auth.requireAuth, async (req, res, next) => {
+  try {
+    const [rows] = await db.execute(
+      `SELECT id, request_type AS type, title, reason, status, effective_date AS effectiveDate,
+              requested_by AS requestedBy, created_at AS createdAt
+       FROM change_requests
+       WHERE tenant_id = ?
+       ORDER BY created_at DESC
+       LIMIT 100`,
+      [req.auth.tenantId],
+    )
+    res.json(rows)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/positions', auth.requireAuth, auth.requireRole('admin', 'editor'), auth.requireCsrf, async (req, res, next) => {
+  const body = req.body || {}
+  const title = typeof body.title === 'string' ? body.title.trim() : ''
+  const unit = typeof body.unit === 'string' ? body.unit.trim() : ''
+  const managerTitle = typeof body.managerTitle === 'string'
+    ? body.managerTitle.trim() || 'Chief Operating Officer'
+    : body.managerTitle == null ? 'Chief Operating Officer' : ''
   if (!title || !unit || title.length > 150 || unit.length > 150) {
     return res.status(400).json({ error: 'A position title and department (up to 150 characters each) are required.' })
   }
-  const connection = await db.getConnection()
+  let connection
+  let transactionStarted = false
   try {
+    connection = await db.getConnection()
     await connection.beginTransaction()
+    transactionStarted = true
     const [units] = await connection.execute(
       'SELECT id FROM org_units WHERE tenant_id = ? AND name = ? AND status = ? LIMIT 1',
-      [tenantId, unit, 'active'],
+      [req.auth.tenantId, unit, 'active'],
     )
     if (!units.length) {
       await connection.rollback()
+      transactionStarted = false
       return res.status(400).json({ error: `Department "${unit}" was not found in this organisation.` })
     }
     const [managers] = await connection.execute(
       'SELECT id FROM positions WHERE tenant_id = ? AND title = ? AND status = ? LIMIT 1',
-      [tenantId, managerTitle, 'active'],
+      [req.auth.tenantId, managerTitle, 'active'],
     )
     if (!managers.length) {
       await connection.rollback()
+      transactionStarted = false
       return res.status(400).json({ error: `Manager position "${managerTitle}" was not found.` })
     }
     const id = randomUUID()
     await connection.execute(
       'INSERT INTO positions (id, tenant_id, org_unit_id, title, status) VALUES (?, ?, ?, ?, ?)',
-      [id, tenantId, units[0].id, title, 'active'],
+      [id, req.auth.tenantId, units[0].id, title, 'active'],
     )
     await connection.execute(
       `INSERT INTO reporting_relationships
        (id, tenant_id, position_id, manager_position_id, type, effective_from)
        VALUES (?, ?, ?, ?, 'primary', CURRENT_DATE)`,
-      [randomUUID(), tenantId, id, managers[0].id],
+      [randomUUID(), req.auth.tenantId, id, managers[0].id],
     )
     await connection.execute(
       'INSERT INTO audit_events (id, tenant_id, actor, action, entity_type, entity_id, reason) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [randomUUID(), tenantId, 'Jordan Davis', 'position.created', 'position', id, 'Created from the organisation dashboard'],
+      [randomUUID(), req.auth.tenantId, req.auth.email, 'position.created', 'position', id, 'Created from the organisation dashboard'],
     )
     await connection.commit()
+    transactionStarted = false
     res.status(201).json({
       id, title, unit, name: 'Vacant position', initials: '+',
       color: colorsByUnit[unit] || 'teal', vacant: true, reports: [],
     })
   } catch (error) {
-    await connection.rollback()
+    if (connection && transactionStarted) await connection.rollback()
     next(error)
   } finally {
-    connection.release()
+    connection?.release()
   }
 })
 
-app.post('/api/change-requests', async (req, res, next) => {
-  const { type, title, reason, effectiveDate } = req.body
-  if (!title?.trim() || title.trim().length > 200) {
-    return res.status(400).json({ error: 'A change request title (up to 200 characters) is required.' })
+app.post('/api/change-requests', auth.requireAuth, auth.requireRole('admin', 'editor'), auth.requireCsrf, async (req, res, next) => {
+  const { type, title, reason, effectiveDate } = req.body || {}
+  const requestTitle = typeof title === 'string' ? title.trim() : ''
+  const requestType = typeof type === 'string' && type.length <= 60 ? type : 'structural_change'
+  const requestReason = reason == null || reason === ''
+    ? null
+    : typeof reason === 'string' && reason.length <= 5000 ? reason : undefined
+  const requestDate = effectiveDate == null || effectiveDate === ''
+    ? null
+    : validDate(effectiveDate)
+      ? effectiveDate : undefined
+  if (!requestTitle || requestTitle.length > 200 || requestReason === undefined || requestDate === undefined) {
+    return res.status(400).json({ error: 'Provide a title (up to 200 characters), a reason (up to 5000 characters), and a valid effective date.' })
   }
   try {
     const id = randomUUID()
@@ -162,9 +236,9 @@ app.post('/api/change-requests', async (req, res, next) => {
       `INSERT INTO change_requests
        (id, tenant_id, request_type, title, reason, effective_date, requested_by)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, tenantId, type || 'structural_change', title.trim(), reason || null, effectiveDate || null, 'Jordan Davis'],
+      [id, req.auth.tenantId, requestType, requestTitle, requestReason, requestDate, req.auth.email],
     )
-    res.status(201).json({ id, status: 'draft', title: title.trim() })
+    res.status(201).json({ id, status: 'draft', title: requestTitle })
   } catch (error) {
     next(error)
   }
