@@ -41,7 +41,7 @@ app.use(cors({
     callback(null, !origin || allowedOrigins.includes(origin))
   },
   credentials: true,
-  methods: ['GET', 'POST', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
 }))
 app.use(express.json({ limit: '100kb' }))
@@ -60,7 +60,6 @@ const auth = createAuth({
   db,
   tenantId,
   allowedOrigins,
-  bootstrapToken: process.env.BOOTSTRAP_TOKEN,
   appBaseUrl: process.env.APP_BASE_URL,
   production,
 })
@@ -208,6 +207,78 @@ app.post('/api/positions', auth.requireAuth, auth.requireRole('admin', 'editor')
       id, title, unit, name: 'Vacant position', initials: '+',
       color: colorsByUnit[unit] || 'teal', vacant: true, reports: [],
     })
+  } catch (error) {
+    if (connection && transactionStarted) await connection.rollback()
+    next(error)
+  } finally {
+    connection?.release()
+  }
+})
+
+app.patch('/api/positions/:id/manager', auth.requireAuth, auth.requireRole('admin', 'editor'), auth.requireCsrf, async (req, res, next) => {
+  const positionId = req.params.id
+  const managerId = typeof req.body?.managerId === 'string' ? req.body.managerId : ''
+  if (!positionId || !managerId || positionId.length > 36 || managerId.length > 36) {
+    return res.status(400).json({ error: 'A position and a new manager are required.' })
+  }
+  if (positionId === managerId) {
+    return res.status(400).json({ error: 'A position cannot report to itself.' })
+  }
+  let connection
+  let transactionStarted = false
+  try {
+    connection = await db.getConnection()
+    await connection.beginTransaction()
+    transactionStarted = true
+    const [found] = await connection.execute(
+      `SELECT id, title FROM positions WHERE tenant_id = ? AND status = 'active' AND id IN (?, ?) FOR UPDATE`,
+      [req.auth.tenantId, positionId, managerId],
+    )
+    if (found.length !== 2) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(404).json({ error: 'Position or manager was not found.' })
+    }
+    // Walk up from the new manager: if we reach the moved position, the move would create a loop.
+    const [links] = await connection.execute(
+      `SELECT position_id, manager_position_id FROM reporting_relationships
+       WHERE tenant_id = ? AND type = 'primary' AND effective_to IS NULL`,
+      [req.auth.tenantId],
+    )
+    const managerOf = new Map(links.map((link) => [link.position_id, link.manager_position_id]))
+    const seen = new Set()
+    for (let current = managerId; current && !seen.has(current); current = managerOf.get(current)) {
+      if (current === positionId) {
+        await connection.rollback()
+        transactionStarted = false
+        return res.status(400).json({ error: 'A position cannot report to someone in its own reporting line.' })
+      }
+      seen.add(current)
+    }
+    if (managerOf.get(positionId) === managerId) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.json({ id: positionId, managerId })
+    }
+    await connection.execute(
+      `UPDATE reporting_relationships SET effective_to = CURRENT_DATE
+       WHERE tenant_id = ? AND position_id = ? AND type = 'primary' AND effective_to IS NULL`,
+      [req.auth.tenantId, positionId],
+    )
+    await connection.execute(
+      `INSERT INTO reporting_relationships
+       (id, tenant_id, position_id, manager_position_id, type, effective_from)
+       VALUES (?, ?, ?, ?, 'primary', CURRENT_DATE)`,
+      [randomUUID(), req.auth.tenantId, positionId, managerId],
+    )
+    const managerTitle = found.find((row) => row.id === managerId).title
+    await connection.execute(
+      'INSERT INTO audit_events (id, tenant_id, actor, action, entity_type, entity_id, reason) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [randomUUID(), req.auth.tenantId, req.auth.email, 'position.moved', 'position', positionId, `Now reports to ${managerTitle} (moved on org chart)`],
+    )
+    await connection.commit()
+    transactionStarted = false
+    res.json({ id: positionId, managerId })
   } catch (error) {
     if (connection && transactionStarted) await connection.rollback()
     next(error)

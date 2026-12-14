@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   Activity, ArrowRight, Bell, BriefcaseBusiness,
   Building2, Check, ChevronDown, ChevronRight, CircleHelp,
-  Clock3, Command, Ellipsis, FileText, GitBranch, Layers3,
-  LayoutDashboard, Plus, Search, Settings2, ShieldCheck, SlidersHorizontal,
+  Clock3, Command, Ellipsis, Eye, EyeOff, FileText, GitBranch, GripVertical, Layers3,
+  LayoutDashboard, Lock, Mail, Move, Plus, Search, Settings2, ShieldCheck, SlidersHorizontal,
   Sparkles, Users, X,
 } from 'lucide-react'
 
@@ -26,15 +26,41 @@ function Avatar({ initials, color = 'violet', small = false }) {
   return <span className={`avatar avatar-${color}${small ? ' avatar-small' : ''}`}>{initials}</span>
 }
 
-function OrgNode({ node, query, onSelect, selectedId }) {
+function OrgNode({ node, query, onSelect, selectedId, dnd }) {
   if (query && !`${node.name} ${node.role} ${node.unit}`.toLowerCase().includes(query.toLowerCase())) return null
+  const isDragging = dnd?.draggingId === node.id
+  const isBlocked = dnd?.draggingId && dnd.blockedIds.has(node.id)
+  const isDropTarget = dnd?.overId === node.id && !isBlocked
+  const classes = ['person-card', `accent-${node.color}`]
+  if (selectedId === node.id) classes.push('person-card-selected')
+  if (dnd?.enabled) classes.push('person-card-draggable')
+  if (isDragging) classes.push('person-card-dragging')
+  if (isDropTarget) classes.push('person-card-drop')
+  if (isBlocked && !isDragging) classes.push('person-card-blocked')
   return (
     <div className="org-branch">
       <div
-        className={`person-card${selectedId === node.id ? ' person-card-selected' : ''}`}
+        className={classes.join(' ')}
         role="button"
         tabIndex={0}
         aria-pressed={selectedId === node.id}
+        draggable={Boolean(dnd?.enabled)}
+        onDragStart={(event) => dnd?.onDragStart(event, node)}
+        onDragEnd={() => dnd?.onDragEnd()}
+        onDragOver={(event) => {
+          if (!dnd?.draggingId || isBlocked) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+          if (dnd.overId !== node.id) dnd.onOver(node.id)
+        }}
+        onDragLeave={(event) => {
+          if (dnd?.overId === node.id && !event.currentTarget.contains(event.relatedTarget)) dnd.onOver(null)
+        }}
+        onDrop={(event) => {
+          if (!dnd?.draggingId || isBlocked) return
+          event.preventDefault()
+          dnd.onDrop(node)
+        }}
         onClick={() => onSelect(node)}
         onKeyDown={(event) => {
           if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
@@ -46,18 +72,61 @@ function OrgNode({ node, query, onSelect, selectedId }) {
         <div className="person-top">
           <Avatar initials={node.initials} color={node.color} />
           <span className={`status-dot${node.vacant ? ' status-vacant' : ''}`} />
-          <button className="node-menu" aria-label="Position options" onClick={(event) => event.stopPropagation()}><Ellipsis size={15} /></button>
+          {dnd?.enabled
+            ? <span className="drag-handle" title="Drag onto another position to change who it reports to"><GripVertical size={14} /></span>
+            : <button className="node-menu" aria-label="Position options" onClick={(event) => event.stopPropagation()}><Ellipsis size={15} /></button>}
         </div>
         <span className="person-name">{node.name}</span>
         <span className="person-role">{node.role}</span>
         <span className="person-unit"><span className="unit-mark" />{node.unit}</span>
+        {isDropTarget && <span className="drop-hint">Drop to report here</span>}
       </div>
       {node.reports?.length > 0 && (
         <div className="org-children">
-          {node.reports.map((child) => <OrgNode key={child.id} node={child} query={query} onSelect={onSelect} selectedId={selectedId} />)}
+          {node.reports.map((child) => <OrgNode key={child.id} node={child} query={query} onSelect={onSelect} selectedId={selectedId} dnd={dnd} />)}
         </div>
       )}
     </div>
+  )
+}
+
+function findNode(nodes, id) {
+  for (const node of nodes) {
+    if (node.id === id) return node
+    const found = findNode(node.reports || [], id)
+    if (found) return found
+  }
+  return null
+}
+
+function subtreeIds(node, ids = new Set()) {
+  ids.add(node.id)
+  for (const child of node.reports || []) subtreeIds(child, ids)
+  return ids
+}
+
+function moveInTree(nodes, id, managerId) {
+  const moving = findNode(nodes, id)
+  if (!moving) return nodes
+  const without = (list) => list.filter((node) => node.id !== id).map((node) => ({ ...node, reports: without(node.reports || []) }))
+  const attach = (list) => list.map((node) => node.id === managerId
+    ? { ...node, reports: [...(node.reports || []), moving] }
+    : { ...node, reports: attach(node.reports || []) })
+  return attach(without(nodes))
+}
+
+function PasswordField({ label, name, autoComplete, minLength }) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <label className="form-label auth-field">{label}
+      <span className="input-shell">
+        <Lock size={16} className="input-icon" />
+        <input name={name} type={visible ? 'text' : 'password'} autoComplete={autoComplete} minLength={minLength} maxLength={128} required />
+        <button type="button" className="input-toggle" onClick={() => setVisible(!visible)} aria-label={visible ? 'Hide password' : 'Show password'}>
+          {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+        </button>
+      </span>
+    </label>
   )
 }
 
@@ -92,6 +161,9 @@ function App() {
   const [inviteUrl, setInviteUrl] = useState('')
   const [userNotice, setUserNotice] = useState('')
   const [changeRequests, setChangeRequests] = useState([])
+  const [draggingId, setDraggingId] = useState(null)
+  const [overId, setOverId] = useState(null)
+  const [authBusy, setAuthBusy] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -181,6 +253,11 @@ function App() {
     const form = Object.fromEntries(new FormData(event.currentTarget).entries())
     setAuthError('')
     setAuthNotice('')
+    if ('confirmPassword' in form && form.password !== form.confirmPassword) {
+      setAuthError('The passwords do not match.')
+      return
+    }
+    setAuthBusy(true)
     try {
       if (inviteToken) {
         await requestApi('/api/auth/invitations/accept', {
@@ -194,9 +271,7 @@ function App() {
         return
       }
       const path = authInfo?.setupRequired ? '/api/auth/setup' : '/api/auth/login'
-      const payload = authInfo?.setupRequired
-        ? { email: form.email, password: form.password, setupToken: form.setupToken }
-        : { email: form.email, password: form.password }
+      const payload = { email: form.email, password: form.password }
       const result = await requestApi(path, { method: 'POST', body: JSON.stringify(payload) })
       setAuthInfo({ setupRequired: false, user: result.user, csrfToken: result.csrfToken })
       setUser(result.user)
@@ -204,7 +279,29 @@ function App() {
       setAuthError('')
     } catch (error) {
       setAuthError(error.message)
+    } finally {
+      setAuthBusy(false)
     }
+  }
+
+  async function movePosition(positionId, managerId) {
+    const moving = findNode(chart, positionId)
+    const manager = findNode(chart, managerId)
+    if (!moving || !manager || subtreeIds(moving).has(managerId)) return
+    const previous = chart
+    setChart((current) => moveInTree(current, positionId, managerId))
+    try {
+      await requestApi(`/api/positions/${encodeURIComponent(positionId)}/manager`, {
+        method: 'PATCH',
+        body: JSON.stringify({ managerId }),
+        csrfToken,
+      })
+      setRequestNotice({ message: `${moving.role} now reports to ${manager.role}.`, success: true })
+    } catch (error) {
+      setChart(previous)
+      setRequestNotice({ message: `Could not move position: ${error.message}`, success: false })
+    }
+    window.setTimeout(() => setRequestNotice(null), 4500)
   }
 
   async function addPosition(event) {
@@ -310,6 +407,90 @@ function App() {
     { label: 'Positions', icon: BriefcaseBusiness },
     { label: 'People', icon: Users },
   ]
+  if (authLoading) {
+    return <main className="auth-page"><section className="auth-card" aria-live="polite">Checking your sign-in…</section></main>
+  }
+
+  if (!user) {
+    const acceptingInvite = Boolean(inviteToken)
+    const registering = !acceptingInvite && authInfo?.setupRequired
+    const authTitle = acceptingInvite
+      ? 'Accept your invitation'
+      : registering
+        ? 'Create your workspace account'
+        : 'Welcome back'
+    const authSubtitle = acceptingInvite
+      ? inviteDetails ? `Set a password for ${inviteDetails.email} to join as ${inviteDetails.role}.` : 'Checking your invitation…'
+      : registering
+        ? 'You are the first member, so this account will be the workspace administrator.'
+        : 'Sign in to manage your organisation structure.'
+    const newPassword = acceptingInvite || registering
+    return (
+      <main className="auth-page">
+        <section className="auth-showcase" aria-hidden="true">
+          <a href="/" className="brand auth-brand auth-brand-light">
+            <span className="brand-mark"><Layers3 size={19} strokeWidth={2.2} /></span>
+            <span className="brand-name">organize<span>.</span></span>
+          </a>
+          <div className="showcase-copy">
+            <h2>Design your organisation, one box at a time.</h2>
+            <p>Map reporting lines, track vacancies and plan structural change in a single shared workspace.</p>
+          </div>
+          <div className="showcase-chart">
+            <div className="mini-node mini-root"><span className="mini-avatar">CEO</span><span><b>Chief Executive</b><small>Executive Office</small></span></div>
+            <div className="mini-links"><i /><i /><i /></div>
+            <div className="mini-row">
+              <div className="mini-node"><span className="mini-avatar mini-blue">OP</span><span><b>Operations</b><small>12 roles</small></span></div>
+              <div className="mini-node"><span className="mini-avatar mini-orange">FN</span><span><b>Finance</b><small>6 roles</small></span></div>
+              <div className="mini-node mini-vacant"><span className="mini-avatar mini-empty">+</span><span><b>Head of Sales</b><small>Vacant</small></span></div>
+            </div>
+          </div>
+          <ul className="showcase-points">
+            <li><GitBranch size={15} /> Drag and drop reporting lines</li>
+            <li><ShieldCheck size={15} /> Role-based access for your team</li>
+            <li><Activity size={15} /> Live headcount and vacancy insights</li>
+          </ul>
+        </section>
+        <section className="auth-panel">
+          <div className="auth-card">
+            <a href="/" className="brand auth-brand auth-brand-mobile">
+              <span className="brand-mark"><Layers3 size={19} strokeWidth={2.2} /></span>
+              <span className="brand-name">organize<span>.</span></span>
+            </a>
+            {registering && <span className="auth-pill"><Sparkles size={13} /> New workspace</span>}
+            <div className="auth-heading">
+              <h1>{authTitle}</h1>
+              <p>{authSubtitle}</p>
+            </div>
+            {authError && <p className="auth-message auth-error" role="alert">{authError}</p>}
+            {authNotice && <p className="auth-message" role="status">{authNotice}</p>}
+            {authInfo && (!acceptingInvite || inviteDetails) && (
+              <form className="auth-form" onSubmit={handleAuthSubmit}>
+                {!acceptingInvite && (
+                  <label className="form-label auth-field">Work email
+                    <span className="input-shell">
+                      <Mail size={16} className="input-icon" />
+                      <input name="email" type="email" autoComplete="email" placeholder="you@company.com" required maxLength={254} />
+                    </span>
+                  </label>
+                )}
+                <PasswordField label={newPassword ? 'Create password' : 'Password'} name="password" autoComplete={newPassword ? 'new-password' : 'current-password'} minLength={newPassword ? 12 : undefined} />
+                {newPassword && <PasswordField label="Confirm password" name="confirmPassword" autoComplete="new-password" minLength={12} />}
+                {newPassword && <p className="auth-hint">Use at least 12 characters.</p>}
+                <button className="button button-primary auth-submit" type="submit" disabled={authBusy || (acceptingInvite && !inviteDetails)}>
+                  {authBusy ? 'Please wait…' : acceptingInvite ? 'Join workspace' : registering ? 'Create account' : 'Sign in'}
+                  {!authBusy && <ArrowRight size={16} />}
+                </button>
+              </form>
+            )}
+            {!authInfo && !authError && <p className="auth-message">The authentication service is unavailable. Try again shortly.</p>}
+            <p className="auth-footnote">{registering ? 'Teammates can be invited from Settings once you are in.' : 'Access is limited to invited organisation members.'}</p>
+          </div>
+        </section>
+      </main>
+    )
+  }
+
   const pageDetails = {
     Overview: [`Welcome back, ${user.email}`, 'Here’s what’s happening across your organisation today.'],
     'Org chart': ['Organisation chart', `Explore positions and reporting lines across ${user.tenantName}.`],
@@ -321,64 +502,30 @@ function App() {
     Settings: ['Workspace settings', 'Organisation profile and workspace configuration.'],
   }
   const [pageTitle, pageSubtitle] = pageDetails[activeNav] || pageDetails.Overview
-
-  if (authLoading) {
-    return <main className="auth-page"><section className="auth-card" aria-live="polite">Checking your sign-in…</section></main>
+  const draggingNode = draggingId ? findNode(chart, draggingId) : null
+  const dnd = {
+    enabled: canEdit,
+    draggingId,
+    overId,
+    blockedIds: draggingNode ? subtreeIds(draggingNode) : new Set(),
+    onDragStart(event, node) {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', node.id)
+      setDraggingId(node.id)
+    },
+    onDragEnd() {
+      setDraggingId(null)
+      setOverId(null)
+    },
+    onOver: setOverId,
+    onDrop(target) {
+      const id = draggingId
+      setDraggingId(null)
+      setOverId(null)
+      if (id && id !== target.id) movePosition(id, target.id)
+    },
   }
-
-  if (!user) {
-    const acceptingInvite = Boolean(inviteToken)
-    const setupPending = !acceptingInvite && authInfo?.setupRequired
-    const initialSetup = setupPending && authInfo?.setupEnabled
-    const authTitle = acceptingInvite
-      ? 'Accept your invitation'
-      : initialSetup
-        ? 'Set up the administrator account'
-        : 'Sign in to your workspace'
-    return (
-      <main className="auth-page">
-        <section className="auth-card">
-          <a href="/" className="brand auth-brand">
-            <span className="brand-mark"><Layers3 size={19} strokeWidth={2.2} /></span>
-            <span className="brand-name">organize<span>.</span></span>
-          </a>
-          <div className="auth-heading">
-            <h1>{authTitle}</h1>
-            <p>{acceptingInvite
-              ? inviteDetails ? `Create a password for ${inviteDetails.email} (${inviteDetails.role}).` : 'Checking your invitation…'
-              : initialSetup
-                ? 'Use the one-time setup token configured by the administrator.'
-                : 'Use your organization account to continue.'}</p>
-          </div>
-          {authError && <p className="auth-message auth-error" role="alert">{authError}</p>}
-          {authNotice && <p className="auth-message" role="status">{authNotice}</p>}
-          {authInfo && (!acceptingInvite || inviteDetails) && !(setupPending && !initialSetup) && (
-            <form className="auth-form" onSubmit={handleAuthSubmit}>
-              {!acceptingInvite && (
-                <label className="form-label">Work email
-                  <input name="email" type="email" autoComplete="email" required maxLength={254} />
-                </label>
-              )}
-              {setupPending && !initialSetup && <p className="auth-message auth-error">Initial account setup is not enabled. The service administrator must configure a setup token.</p>}
-              {initialSetup && (
-                <label className="form-label">One-time setup token
-                  <input name="setupToken" type="password" autoComplete="off" required />
-                </label>
-              )}
-              <label className="form-label">{acceptingInvite ? 'Create password' : 'Password'}
-                <input name="password" type="password" autoComplete={acceptingInvite || initialSetup ? 'new-password' : 'current-password'} minLength={12} maxLength={128} required />
-              </label>
-              <button className="button button-primary auth-submit" type="submit" disabled={acceptingInvite && !inviteDetails}>
-                {acceptingInvite ? 'Create account' : initialSetup ? 'Create administrator account' : 'Sign in'}
-              </button>
-            </form>
-          )}
-          {!authInfo && !authError && <p className="auth-message">The authentication service is unavailable. Try again shortly.</p>}
-          <p className="auth-footnote">Access is limited to invited organization members.</p>
-        </section>
-      </main>
-    )
-  }
+  const selectedManager = selectedNode ? allPositions.find((position) => position.id === selectedNode.id)?.manager : null
 
   return (
     <div className="app-shell">
@@ -473,9 +620,9 @@ function App() {
                 <label className="chart-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a person or position..." /></label>
                 <div className="chart-tools"><button className="chart-tool" onClick={() => setQuery('')}><SlidersHorizontal size={15} /> Filter <ChevronDown size={13} /></button><span className="view-divider" /><button className="zoom-button" aria-label="Zoom out">−</button><span className="zoom-label">100%</span><button className="zoom-button" aria-label="Zoom in">+</button><button className="zoom-button fit-button" onClick={() => setExpanded(!expanded)} aria-label="Toggle chart layout"><Sparkles size={14} /></button></div>
               </div>
-              <div className={`org-chart${expanded ? '' : ' chart-compact'}`}>
+              <div className={`org-chart${expanded ? '' : ' chart-compact'}${draggingId ? ' is-dragging' : ''}`}>
                 {chart.length
-                  ? chart.map((node) => <OrgNode key={node.id} node={node} query={query} onSelect={setSelectedNode} selectedId={selectedNode?.id} />)
+                  ? chart.map((node) => <OrgNode key={node.id} node={node} query={query} onSelect={setSelectedNode} selectedId={selectedNode?.id} dnd={dnd} />)
                   : <div className="empty-state">No positions have been added to this organisation.</div>}
               </div>
               <div className="chart-footer"><span><span className={apiStatus === 'connected' ? 'live-dot' : 'demo-dot'} /> {apiStatus === 'connected' ? 'Database connected' : 'Data unavailable'}</span><button onClick={() => setActiveNav('Org chart')}>Open chart workspace <ArrowRight size={14} /></button></div>
@@ -522,9 +669,10 @@ function App() {
               <label className="chart-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a person or position..." /></label>
               <div className="chart-tools"><button className="chart-tool" onClick={() => setQuery('')}><SlidersHorizontal size={15} /> Clear search</button><span className="view-divider" /><span className="chart-status"><span className={apiStatus === 'connected' ? 'live-dot' : 'demo-dot'} /> {apiStatus === 'connected' ? 'Database connected' : 'Data unavailable'}</span></div>
             </div>
-            <div className={`org-chart chart-workspace-canvas${expanded ? '' : ' chart-compact'}`}>
+            {canEdit && <div className="dnd-banner"><Move size={14} /> Drag a position card onto another card to change who it reports to.</div>}
+            <div className={`org-chart chart-workspace-canvas${expanded ? '' : ' chart-compact'}${draggingId ? ' is-dragging' : ''}`}>
               {chart.length
-                ? chart.map((node) => <OrgNode key={node.id} node={node} query={query} onSelect={setSelectedNode} selectedId={selectedNode?.id} />)
+                ? chart.map((node) => <OrgNode key={node.id} node={node} query={query} onSelect={setSelectedNode} selectedId={selectedNode?.id} dnd={dnd} />)
                 : <div className="empty-state">No positions have been added to this organisation.</div>}
             </div>
           </section>}
@@ -570,7 +718,7 @@ function App() {
         </div>
       </main>
 
-      {selectedNode && <aside className="detail-drawer"><button className="drawer-close" onClick={() => setSelectedNode(null)} aria-label="Close position details"><X size={18} /></button><div className="drawer-eyebrow">POSITION DETAILS</div><Avatar initials={selectedNode.initials} color={selectedNode.color} /><h2>{selectedNode.role}</h2><p>{selectedNode.name}</p><div className="drawer-field"><span>Department</span><strong>{selectedNode.unit}</strong></div><div className="drawer-field"><span>Status</span><strong>{selectedNode.vacant ? 'Vacant' : 'Filled'}</strong></div><button className="button button-outline drawer-button" onClick={() => setSelectedNode(null)}>View position</button></aside>}
+      {selectedNode && <aside className="detail-drawer"><button className="drawer-close" onClick={() => setSelectedNode(null)} aria-label="Close position details"><X size={18} /></button><div className="drawer-eyebrow">POSITION DETAILS</div><Avatar initials={selectedNode.initials} color={selectedNode.color} /><h2>{selectedNode.role}</h2><p>{selectedNode.name}</p><div className="drawer-field"><span>Department</span><strong>{selectedNode.unit}</strong></div><div className="drawer-field"><span>Status</span><strong>{selectedNode.vacant ? 'Vacant' : 'Filled'}</strong></div><div className="drawer-field"><span>Reports to</span><strong>{selectedManager || '—'}</strong></div>{canEdit && findNode(chart, selectedNode.id) && <label className="form-label drawer-move">Move under<select value="" onChange={(event) => { if (event.target.value) movePosition(selectedNode.id, event.target.value) }}><option value="">Choose a manager…</option>{allPositions.filter((position) => !subtreeIds(findNode(chart, selectedNode.id)).has(position.id)).map((position) => <option key={position.id} value={position.id}>{position.role}</option>)}</select></label>}<button className="button button-outline drawer-button" onClick={() => setSelectedNode(null)}>View position</button></aside>}
 
       {showRequest && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowRequest(false) }}><form className="request-modal" onSubmit={addPosition}><div className="modal-heading"><div><span className="modal-eyebrow">STRUCTURE CHANGE</span><h2>Create a position</h2><p>Add a role to your organisation structure.</p></div><button type="button" className="icon-button" onClick={() => setShowRequest(false)} aria-label="Close"><X size={18} /></button></div><label className="form-label">Position title<input name="title" maxLength={150} required /></label><label className="form-label">Department<input name="unit" maxLength={150} required /></label><label className="form-label">Reporting to<select name="manager" required>{allPositions.filter((position) => !position.vacant).map((position) => <option key={position.id} value={position.role}>{position.role}</option>)}</select></label><div className="modal-note"><ShieldCheck size={16} /> The position will be saved in the organisation database.</div><div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setShowRequest(false)}>Cancel</button><button className="button button-primary" type="submit"><Plus size={15} /> Create position</button></div></form></div>}
       {showChangeRequest && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowChangeRequest(false) }}><form className="request-modal" onSubmit={createChangeRequest}><div className="modal-heading"><div><span className="modal-eyebrow">STRUCTURE CHANGE</span><h2>New change request</h2><p>Record a change for your workspace.</p></div><button type="button" className="icon-button" onClick={() => setShowChangeRequest(false)} aria-label="Close"><X size={18} /></button></div><label className="form-label">Request title<input name="title" maxLength={200} required /></label><label className="form-label">Reason<textarea name="reason" rows="4" maxLength={5000} /></label><label className="form-label">Effective date<input name="effectiveDate" type="date" /></label><div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setShowChangeRequest(false)}>Cancel</button><button className="button button-primary" type="submit"><Plus size={15} /> Save request</button></div></form></div>}

@@ -56,7 +56,7 @@ function publicUser(row) {
   }
 }
 
-export function createAuth({ db, tenantId, allowedOrigins, bootstrapToken, appBaseUrl, production }) {
+export function createAuth({ db, tenantId, allowedOrigins, appBaseUrl, production }) {
   const router = express.Router()
   const allowedOriginSet = new Set(allowedOrigins)
   const dummyHash = passwordHash(randomBytes(32).toString('hex'))
@@ -78,9 +78,6 @@ export function createAuth({ db, tenantId, allowedOrigins, bootstrapToken, appBa
     standardHeaders: 'draft-8',
     legacyHeaders: false,
   })
-  if (bootstrapToken && bootstrapToken.length < 32) {
-    throw new Error('BOOTSTRAP_TOKEN must contain at least 32 characters.')
-  }
 
   function originAllowed(req) {
     const origin = req.get('origin')
@@ -162,7 +159,6 @@ export function createAuth({ db, tenantId, allowedOrigins, bootstrapToken, appBa
       )
       res.json({
         setupRequired: Number(userCount) === 0,
-        setupEnabled: Number(userCount) === 0 && Boolean(bootstrapToken),
         user: session ? publicUser(session) : null,
         csrfToken: session?.csrf_token || null,
       })
@@ -173,10 +169,6 @@ export function createAuth({ db, tenantId, allowedOrigins, bootstrapToken, appBa
 
   router.post('/setup', setupLimiter, async (req, res, next) => {
     if (!originAllowed(req)) return res.status(403).json({ error: 'Request origin is not allowed.' })
-    if (!bootstrapToken) return res.status(503).json({ error: 'Initial account setup is not enabled.' })
-    if (!safeEqual(req.body?.setupToken, bootstrapToken)) {
-      return res.status(403).json({ error: 'The setup token is invalid.' })
-    }
     const email = normalizeEmail(req.body?.email)
     const password = req.body?.password
     if (!validEmail(email) || typeof password !== 'string' || password.length < passwordMinLength || password.length > 128) {

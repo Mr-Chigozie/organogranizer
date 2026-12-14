@@ -25,7 +25,6 @@ test('workspace writes require a session, an editor role, and a CSRF token', asy
     db,
     tenantId: 'tenant-id',
     allowedOrigins: ['https://app.example.com'],
-    bootstrapToken: '',
     appBaseUrl: 'https://app.example.com',
     production: true,
   })
@@ -69,8 +68,7 @@ test('workspace writes require a session, an editor role, and a CSRF token', asy
   assert.equal(disallowedOriginResponse.status, 403)
 })
 
-test('bootstrap token creates the first admin once and sets a secure session cookie', async (t) => {
-  const setupToken = 'a'.repeat(48)
+test('first registration creates the first admin once and sets a secure session cookie', async (t) => {
   const users = []
   const db = {
     async execute(query) {
@@ -99,7 +97,6 @@ test('bootstrap token creates the first admin once and sets a secure session coo
     db,
     tenantId: 'tenant-id',
     allowedOrigins: ['https://app.example.com'],
-    bootstrapToken: setupToken,
     appBaseUrl: 'https://app.example.com',
     production: true,
   })
@@ -113,7 +110,7 @@ test('bootstrap token creates the first admin once and sets a secure session coo
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: 'https://app.example.com' },
-    body: JSON.stringify({ setupToken, email: 'admin@example.com', password: 'a secure password' }),
+    body: JSON.stringify({ email: 'admin@example.com', password: 'a secure password' }),
   })
   assert.equal(response.status, 201)
   assert.equal((await response.json()).user.role, 'admin')
@@ -122,7 +119,7 @@ test('bootstrap token creates the first admin once and sets a secure session coo
   const repeatedSetup = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: 'https://app.example.com' },
-    body: JSON.stringify({ setupToken, email: 'other@example.com', password: 'another secure password' }),
+    body: JSON.stringify({ email: 'other@example.com', password: 'another secure password' }),
   })
   assert.equal(repeatedSetup.status, 409)
 })
