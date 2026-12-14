@@ -33,7 +33,7 @@ function validEmail(value) {
   return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
 }
 
-async function passwordHash(password) {
+export async function passwordHash(password) {
   const salt = randomBytes(16).toString('hex')
   const derived = await scryptAsync(password, salt, 64)
   return `${salt}:${derived.toString('hex')}`
