@@ -26,15 +26,14 @@ The sample tenant ID is `11111111-1111-4111-8111-111111111111`. Set `TENANT_ID` 
 
 ## Deploy
 
-The frontend is built with `npm run build` and published from `dist`. `netlify.toml` configures this build and routes `/api/*` through a Netlify Function to the Railway API, keeping browser sessions same-origin.
+Railway hosts everything. It builds the frontend with `npm run build`, and the Express server serves `dist` and `/api/*` from the same address, keeping browser sessions same-origin.
 
 1. Create a Railway MySQL service. Missing tables are created before each deploy by `npm run migrate`; import the approved organization data separately.
 2. Deploy the repository as a Railway service in the same project as MySQL, so it can use the private network. Its start command, health check and pre-deploy step are defined in `.railway/railway.ts`. Pushing changes to that file does not apply them: preview with `railway config plan`, then run `railway config apply`. Variables are managed in the Railway dashboard.
-3. Configure the Railway service variables: `NODE_ENV=production`, `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD`, `MYSQLDATABASE`, `TENANT_ID`, `ALLOWED_ORIGINS`, and `APP_BASE_URL`. Set the last two to the Netlify site origin. Never commit production secrets.
-4. Connect the GitHub repository to Netlify. Set its `API_BASE_URL` environment variable to the Railway service's HTTPS origin.
-5. Register the first administrator immediately after the first deploy: until then, anyone who opens the site can claim the admin account. Pushes to the connected GitHub branch trigger Netlify builds.
+3. Configure the Railway service variables: `NODE_ENV=production`, `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD`, `MYSQLDATABASE`, `TENANT_ID`, `ALLOWED_ORIGINS`, and `APP_BASE_URL`. Set the last two to the Railway service's public HTTPS origin. Never commit production secrets.
+4. Register the first administrator immediately after the first deploy: until then, anyone who opens the site can claim the admin account. Pushes to `main` trigger Railway deploys.
 
-The Express API is intended to run as a persistent Railway service. Do not expose it directly to the public frontend; use the configured Netlify proxy and allow only the Netlify origin.
+`netlify.toml` and `netlify/functions` belong to the earlier Netlify site, which proxied `/api/*` to Railway. They are not used by the Railway deployment.
 
 ## API
 

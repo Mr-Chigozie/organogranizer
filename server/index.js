@@ -4,6 +4,8 @@ import express from 'express'
 import helmet from 'helmet'
 import mysql from 'mysql2/promise'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { createAuth } from './auth.js'
 
 const app = express()
@@ -315,7 +317,22 @@ app.post('/api/change-requests', auth.requireAuth, auth.requireRole('admin', 'ed
   }
 })
 
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Not found.' })
+})
+
+// Serve the built website from the same address as the API. In development Vite does this instead.
+const websiteDir = fileURLToPath(new URL('../dist', import.meta.url))
+if (existsSync(websiteDir)) {
+  app.use('/assets', express.static(`${websiteDir}/assets`, { immutable: true, maxAge: '1y', fallthrough: false }))
+  app.use(express.static(websiteDir, { setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }))
+  app.get('/{*path}', (_req, res) => {
+    res.sendFile('index.html', { root: websiteDir, headers: { 'Cache-Control': 'no-cache' } })
+  })
+}
+
 app.use((error, _req, res, _next) => {
+  if (error.status === 404) return res.status(404).json({ error: 'Not found.' })
   console.error('API request failed:', error.message)
   res.status(500).json({ error: 'The request could not be completed. Check the API and database logs.' })
 })
