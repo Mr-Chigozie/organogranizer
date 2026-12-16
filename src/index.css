@@ -206,3 +206,40 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .drawer-field { font-size: 12px; }
 @media (min-width: 1500px) { .person-card { width: 168px; } }
 @media (max-width: 1120px) { .person-card { width: 140px; } }
+
+/* ---------- Guided tour ---------- */
+.help-card { width: 100%; text-align: left; font: inherit; transition: border-color .15s, background .15s; }
+.help-card:hover { background: #f5f3ff; border-color: #dcd7fb; }
+.tour { position: fixed; inset: 0; z-index: 20; }
+.tour-shade { position: absolute; inset: 0; background: #1b1a3399; }
+.tour-spot { position: absolute; border-radius: 12px; box-shadow: 0 0 0 3px #a99ff8, 0 0 0 9999px #1b1a3399; transition: left .2s ease, top .2s ease, width .2s ease, height .2s ease; }
+.tour-card { position: absolute; width: min(330px, calc(100vw - 24px)); padding: 18px; border-radius: 14px; background: #fff; box-shadow: 0 18px 50px #14132b59; transition: left .2s ease, top .2s ease; }
+.tour-count { color: #6c5ce7; font-size: 12px; font-weight: 650; }
+.tour-card h2 { margin: 6px 24px 6px 0; color: #29283f; font-size: 17px; font-weight: 680; letter-spacing: -.3px; line-height: 1.3; }
+.tour-card p { margin: 0; color: #5f5e73; font-size: 13px; line-height: 1.6; }
+.tour-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 16px; }
+.tour-close { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: #77778b; }
+.tour-close:hover { background: #f4f3fa; color: #5e4bd8; }
+@media (max-width: 850px) { .help-card { display: none; } }
+@media (max-width: 560px) { .topbar-help { display: flex; font-size: 0; gap: 0; } }
+@media (prefers-reduced-motion: reduce) { .tour-spot, .tour-card { transition: none; } }
+
+/* ---------- Org chart connectors: parent stem, shared rail, then a drop to each child ---------- */
+.org-chart { justify-content: safe center; }
+.org-children:before { left: 50%; right: auto; width: 1px; height: 15px; background: #c9c4e6; }
+.org-children>.org-branch:before { top: -15px; height: 15px; background: #c9c4e6; }
+.org-children>.org-branch:after,
+.org-children>.org-branch:first-child:after,
+.org-children>.org-branch:last-child:after { content: ""; position: absolute; top: -15px; left: 0; right: 0; width: auto; height: 1px; background: #c9c4e6; }
+.org-children>.org-branch:first-child:after { left: 50%; }
+.org-children>.org-branch:last-child:after { right: 50%; }
+.org-children>.org-branch:only-child:after { display: none; }
+
+@media (max-width: 560px) {
+  .breadcrumbs > :not(strong) { display: none; }
+  .topbar-actions { min-width: 0; }
+  .global-search { width: auto; min-width: 0; flex: 0 1 145px; }
+  .panel-actions .button { font-size: 0; gap: 0; }
+  .chart-tool { font-size: 0; }
+  .chart-footer button { font-size: 0; }
+}

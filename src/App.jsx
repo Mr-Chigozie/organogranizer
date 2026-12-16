@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity, ArrowRight, Bell, BriefcaseBusiness,
   Building2, Check, ChevronDown, ChevronRight, CircleHelp,
@@ -6,6 +6,8 @@ import {
   LayoutDashboard, Lock, Mail, Move, Plus, Search, Settings2, ShieldCheck, SlidersHorizontal,
   Sparkles, Users, X,
 } from 'lucide-react'
+import Tour from './Tour.jsx'
+import { getTourSteps } from './tourSteps.js'
 
 async function requestApi(path, { csrfToken, ...options } = {}) {
   const headers = new Headers(options.headers || {})
@@ -26,8 +28,32 @@ function Avatar({ initials, color = 'violet', small = false }) {
   return <span className={`avatar avatar-${color}${small ? ' avatar-small' : ''}`}>{initials}</span>
 }
 
+const tourKey = (user) => `organize:tour-seen:${user.id}`
+
+function hasSeenTour(user) {
+  try {
+    return localStorage.getItem(tourKey(user)) === '1'
+  } catch {
+    return false
+  }
+}
+
+function rememberTour(user) {
+  try {
+    localStorage.setItem(tourKey(user), '1')
+  } catch {
+    // Storage can be blocked; the tour will simply be offered again next time.
+  }
+}
+
+// A branch stays visible when the node or anyone below it matches, so matches keep their reporting line.
+function branchMatches(node, query) {
+  return `${node.name} ${node.role || node.title} ${node.unit}`.toLowerCase().includes(query.toLowerCase())
+    || (node.reports || []).some((child) => branchMatches(child, query))
+}
+
 function OrgNode({ node, query, onSelect, selectedId, dnd }) {
-  if (query && !`${node.name} ${node.role} ${node.unit}`.toLowerCase().includes(query.toLowerCase())) return null
+  if (query && !branchMatches(node, query)) return null
   const isDragging = dnd?.draggingId === node.id
   const isBlocked = dnd?.draggingId && dnd.blockedIds.has(node.id)
   const isDropTarget = dnd?.overId === node.id && !isBlocked
@@ -164,6 +190,7 @@ function App() {
   const [draggingId, setDraggingId] = useState(null)
   const [overId, setOverId] = useState(null)
   const [authBusy, setAuthBusy] = useState(false)
+  const [tourOpen, setTourOpen] = useState(null)
 
   useEffect(() => {
     let active = true
@@ -247,6 +274,24 @@ function App() {
   const allPositions = useMemo(() => flattenPositions(chart), [chart])
   const departments = useMemo(() => [...new Set(allPositions.map((position) => position.unit))], [allPositions])
   const canEdit = user && ['admin', 'editor'].includes(user.role)
+  const tourSteps = useMemo(() => getTourSteps({
+    canEdit: ['admin', 'editor'].includes(user?.role),
+    isAdmin: user?.role === 'admin',
+  }), [user?.role])
+
+  // Until it is opened or closed by hand, the tour shows itself to anyone who hasn't seen it.
+  const showTour = user && (tourOpen ?? !hasSeenTour(user))
+
+  function startTour() {
+    setSelectedNode(null)
+    setQuery('')
+    setTourOpen(true)
+  }
+
+  const closeTour = useCallback(() => {
+    setTourOpen(false)
+    if (user) rememberTour(user)
+  }, [user])
 
   async function handleAuthSubmit(event) {
     event.preventDefault()
@@ -361,6 +406,7 @@ function App() {
     try {
       await requestApi('/api/auth/logout', { method: 'POST', csrfToken })
       setUser(null)
+      setTourOpen(null)
       setCsrfToken('')
       setChart([])
       setMetrics(null)
@@ -556,7 +602,7 @@ function App() {
           <button title="Settings" aria-label="Settings" aria-current={activeNav === 'Settings' ? 'page' : undefined} className={`nav-item${activeNav === 'Settings' ? ' nav-active' : ''}`} onClick={() => setActiveNav('Settings')}><Settings2 size={17} strokeWidth={1.8} /><span>Settings</span></button>
         </nav>
         <div className="sidebar-bottom">
-          <div className="help-card"><span className="help-icon"><CircleHelp size={17} /></span><strong>Need a hand?</strong><span>Visit our help centre</span><ArrowRight size={15} className="help-arrow" /></div>
+          <button type="button" className="help-card" onClick={startTour}><span className="help-icon"><CircleHelp size={17} /></span><strong>Need a hand?</strong><span>Take the guided tour</span><ArrowRight size={15} className="help-arrow" /></button>
           <button className="profile-button" onClick={signOut} title="Sign out"><Avatar initials={user.email.slice(0, 2).toUpperCase()} color="navy" small /><span className="profile-copy"><strong>{user.email}</strong><small>{user.role} · Sign out</small></span><Ellipsis size={17} className="muted-icon" /></button>
         </div>
       </aside>
@@ -568,7 +614,7 @@ function App() {
             <label className="global-search"><Search size={16} /><input placeholder="Search anything..." /><kbd><Command size={11} /> K</kbd></label>
             <button className="icon-button notification-button" aria-label="Notifications"><Bell size={18} /><i /></button>
             <span className="topbar-divider" />
-            <button className="topbar-help"><CircleHelp size={16} /> Help</button>
+            <button className="topbar-help" onClick={startTour} aria-label="Help: take the guided tour"><CircleHelp size={16} /> Help</button>
           </div>
         </header>
 
@@ -717,6 +763,8 @@ function App() {
           <footer className="page-footer"><span>© 2024 Organize. All rights reserved.</span><span><span className="live-dot" /> All systems operational</span></footer>
         </div>
       </main>
+
+      {showTour && <Tour steps={tourSteps} onNavigate={setActiveNav} onClose={closeTour} />}
 
       {selectedNode && <aside className="detail-drawer"><button className="drawer-close" onClick={() => setSelectedNode(null)} aria-label="Close position details"><X size={18} /></button><div className="drawer-eyebrow">POSITION DETAILS</div><Avatar initials={selectedNode.initials} color={selectedNode.color} /><h2>{selectedNode.role}</h2><p>{selectedNode.name}</p><div className="drawer-field"><span>Department</span><strong>{selectedNode.unit}</strong></div><div className="drawer-field"><span>Status</span><strong>{selectedNode.vacant ? 'Vacant' : 'Filled'}</strong></div><div className="drawer-field"><span>Reports to</span><strong>{selectedManager || '—'}</strong></div>{canEdit && findNode(chart, selectedNode.id) && <label className="form-label drawer-move">Move under<select value="" onChange={(event) => { if (event.target.value) movePosition(selectedNode.id, event.target.value) }}><option value="">Choose a manager…</option>{allPositions.filter((position) => !subtreeIds(findNode(chart, selectedNode.id)).has(position.id)).map((position) => <option key={position.id} value={position.id}>{position.role}</option>)}</select></label>}<button className="button button-outline drawer-button" onClick={() => setSelectedNode(null)}>View position</button></aside>}
 
