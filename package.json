@@ -8,6 +8,7 @@
     "client": "vite",
     "start": "node server/index.js",
     "server": "node server/index.js",
+    "migrate": "node server/migrate.js",
     "build": "vite build",
     "test": "node --test",
     "lint": "oxlint",
